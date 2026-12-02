@@ -1,0 +1,51 @@
+name: Fetching PDB
+
+on:
+  push:
+    branches: ['**']
+    paths: [README.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pdb-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Fetch missing entries
+        shell: bash
+        run: |
+          sed -nE 's/^[[:space:]]*-[[:space:]]+`?([1-9][[:alnum:]]{3})`?[[:space:]]*$/\1/p' README.md |
+          tr '[:lower:]' '[:upper:]' | sort -u |
+          while read -r id; do
+            existing=$(find . -maxdepth 1 -type f \( -iname "$id" -o -iname "$id.*" \) -print -quit)
+            [[ -n "$existing" ]] && continue
+
+            metadata=$(mktemp)
+            curl --fail --silent --show-error --max-time 30 "https://data.rcsb.org/rest/v1/core/entry/$id" |
+            jq '{
+              pdb_id: .rcsb_id,
+              title: .struct.title,
+              deposition_date: .rcsb_accession_info.deposit_date[:10],
+              release_date: .rcsb_accession_info.initial_release_date[:10]
+            }' > "$metadata"
+            mv "$metadata" "$id.json"
+            git add -- "$id.json"
+          done
+
+      - name: Commit new PDB records
+        run: |
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add PDB metadata"
+          git push
